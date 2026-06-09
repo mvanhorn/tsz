@@ -1505,23 +1505,11 @@ impl<'a> CheckerState<'a> {
                 continue;
             }
             // A prior closure-complete walk already resolved everything
-            // reachable from `current`: skip the expensive subgraph traversal
-            // (`walk_referenced_types`/`collect_type_queries` dominate the
-            // re-walk cost), but replay the cheap idempotent def re-inserts —
-            // `resolve_and_insert_def_type` is a cache hit that restores the
-            // `DefId -> TypeId` environment entries downstream evaluation
-            // resolves through.
+            // reachable from `current`; skip the whole subgraph.
             if closure_memo_enabled
                 && current != type_id
                 && self.ctx.refs_resolved.borrow().contains(&current)
             {
-                for &def_id in self.ctx.collect_lazy_def_ids_cached(current).iter() {
-                    if visited_def_ids.insert(def_id) {
-                        increment_refs_resolution_fuel();
-                        increment_global_resolution_fuel();
-                        let _ = self.resolve_and_insert_def_type(def_id);
-                    }
-                }
                 continue;
             }
 

@@ -247,6 +247,7 @@ impl<'a> CheckerContext<'a> {
         self.resolving_jsdoc_typedefs.borrow_mut().clear();
         self.refs_resolved.borrow_mut().clear();
         self.refs_resolved_def_closure.borrow_mut().clear();
+        self.deferred_lib_relation_ensure.borrow_mut().clear();
         self.application_symbols_resolved.clear();
         self.application_symbols_resolution_set.clear();
         self.namespace_module_names.clear();

@@ -138,6 +138,7 @@ impl<'a> CheckerContext<'a> {
             env_eval_cache: RefCell::new(FxHashMap::default()),
             lazy_def_ids_cache: RefCell::new(FxHashMap::default()),
             refs_resolved_def_closure: RefCell::new(FxHashSet::default()),
+            deferred_lib_relation_ensure: RefCell::new(Vec::new()),
             package_json_cache: RefCell::new(FxHashMap::default()),
             class_symbol_to_decl_cache: RefCell::new(FxHashMap::default()),
             heritage_symbol_cache: RefCell::new(FxHashMap::default()),

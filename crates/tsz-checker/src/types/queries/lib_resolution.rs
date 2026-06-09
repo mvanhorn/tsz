@@ -1031,7 +1031,19 @@ impl<'a> CheckerState<'a> {
             if crate::query_boundaries::common::lazy_def_id(self.ctx.types, ty).is_some() {
                 continue;
             }
-            self.ensure_relation_input_ready(ty);
+            // While a lib heritage merge is on the stack, defer the eager
+            // ensure: running it mid-merge opens a fresh outermost resolution
+            // walk over the freshly lowered body, eagerly evaluating every
+            // member-type def reached through the merge cascade (e.g. the
+            // `AutoFill` template-literal union family behind
+            // `HTMLInputElement`). The queue drains when the outermost merge
+            // exits, so the type is still ensured before any caller-visible
+            // relation runs.
+            if self.ctx.lib_heritage_in_progress.is_empty() {
+                self.ensure_relation_input_ready(ty);
+            } else {
+                self.ctx.deferred_lib_relation_ensure.borrow_mut().push(ty);
+            }
         }
 
         // Merge repeated lib interface declarations using interface-merge

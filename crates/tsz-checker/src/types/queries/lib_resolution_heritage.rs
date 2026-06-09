@@ -96,12 +96,14 @@ impl<'a> CheckerState<'a> {
             });
         let Some((sym_id, selected_binder_arc)) = selected else {
             self.ctx.lib_heritage_in_progress.remove(name);
+            self.drain_deferred_lib_relation_ensures();
             self.ctx.leave_recursion();
             return (derived_type, false);
         };
         let selected_binder = selected_binder_arc.as_deref().unwrap_or(self.ctx.binder);
         let Some(symbol) = selected_binder.get_symbol_with_libs(sym_id, &lib_binders) else {
             self.ctx.lib_heritage_in_progress.remove(name);
+            self.drain_deferred_lib_relation_ensures();
             self.ctx.leave_recursion();
             return (derived_type, false);
         };
@@ -135,6 +137,7 @@ impl<'a> CheckerState<'a> {
 
         if !has_any_heritage {
             self.ctx.lib_heritage_in_progress.remove(name);
+            self.drain_deferred_lib_relation_ensures();
             self.ctx.leave_recursion();
             return (derived_type, false);
         }
@@ -300,8 +303,23 @@ impl<'a> CheckerState<'a> {
         }
 
         self.ctx.lib_heritage_in_progress.remove(name);
+        self.drain_deferred_lib_relation_ensures();
         self.ctx.leave_recursion();
         (derived_type, incomplete)
+    }
+
+    /// Run relation-input ensures deferred while this (now fully exited)
+    /// heritage-merge cascade was on the stack. No-op while any merge is
+    /// still in progress or the queue is empty.
+    pub(crate) fn drain_deferred_lib_relation_ensures(&mut self) {
+        if !self.ctx.lib_heritage_in_progress.is_empty() {
+            return;
+        }
+        loop {
+            let next = self.ctx.deferred_lib_relation_ensure.borrow_mut().pop();
+            let Some(ty) = next else { break };
+            self.ensure_relation_input_ready(ty);
+        }
     }
 
     /// Resolve a type argument node from a lib arena to a TypeId.

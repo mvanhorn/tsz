@@ -748,6 +748,14 @@ pub struct CheckerContext<'a> {
     /// O(1) no-ops, which keeps rewire-heavy lib materialization from
     /// re-scanning the memo per rewire.
     pub(crate) refs_resolved_def_closure: RefCell<FxHashSet<tsz_solver::DefId>>,
+    /// Lib types whose relation-input ensure was deferred because a lib
+    /// heritage merge was in progress. Running `ensure_relation_input_ready`
+    /// mid-merge opens fresh outermost resolution walks over freshly lowered
+    /// bodies, eagerly evaluating every member-type def reached through the
+    /// merge cascade (e.g. the `AutoFill` template-literal union family behind
+    /// `HTMLInputElement`). The queue drains when the outermost merge exits,
+    /// so the types are still ensured before any caller-visible relation runs.
+    pub(crate) deferred_lib_relation_ensure: RefCell<Vec<TypeId>>,
 
     /// Memoizes parsed `package.json` payloads (keyed by package-root path) for
     /// the `typesVersions` import-redirect fallback. Without it,
