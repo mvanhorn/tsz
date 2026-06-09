@@ -647,9 +647,17 @@ pub struct CheckerContext<'a> {
     /// double-narrowing (e.g., `any` → `string` → `string & Object`).
     pub flow_narrowed_nodes: FxHashSet<u32>,
 
-    /// `TypeIds` whose lazy/type-query refs have been walked and resolved.
-    /// This avoids repeated deep traversals in `ensure_refs_resolved`.
-    pub refs_resolved: FxHashSet<TypeId>,
+    /// `TypeIds` whose reachable lazy-`DefId`/type-query closure has been fully
+    /// resolved into the type environment by `ensure_refs_resolved`.
+    ///
+    /// Holds every type visited by a closure-complete (fuel-clean) walk — not
+    /// just the walk roots — so a later walk from a different root (e.g. each
+    /// distinct method signature on the same huge lib interface) skips the
+    /// shared, already-resolved subgraph instead of re-traversing it.
+    /// Fuel-truncated walks only record their root, never interior nodes, so a
+    /// truncated closure is never pinned as complete. Entries mentioning a
+    /// rewired `DefId` are invalidated by `clear_type_evaluation_caches_for_def`.
+    pub refs_resolved: std::cell::RefCell<FxHashSet<TypeId>>,
 
     /// `TypeIds` whose application/lazy symbol references are fully resolved in `type_env`.
     /// This avoids repeated deep traversals in assignability hot paths.
@@ -730,6 +738,16 @@ pub struct CheckerContext<'a> {
     /// `walk_referenced_types` on real lib-heavy projects. Caching the result is
     /// a pure speed memo: identical to recomputing on demand.
     pub(crate) lazy_def_ids_cache: RefCell<FxHashMap<TypeId, std::rc::Rc<[DefId]>>>,
+
+    /// `DefId`s resolved by a closure-complete `ensure_refs_resolved` walk —
+    /// the def-level coverage of the `refs_resolved` closure memo. A def-body
+    /// rewire (heritage merge, global-augmentation merge, alias
+    /// re-registration) of a def in this set invalidates the whole memo
+    /// (`clear_type_evaluation_caches_for_def` clears both sets); rewires of
+    /// uncovered defs — the common first-touch-materialization burst — are
+    /// O(1) no-ops, which keeps rewire-heavy lib materialization from
+    /// re-scanning the memo per rewire.
+    pub(crate) refs_resolved_def_closure: RefCell<FxHashSet<tsz_solver::DefId>>,
 
     /// Memoizes parsed `package.json` payloads (keyed by package-root path) for
     /// the `typesVersions` import-redirect fallback. Without it,

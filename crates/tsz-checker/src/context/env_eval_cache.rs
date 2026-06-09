@@ -155,6 +155,26 @@ impl<'a> CheckerContext<'a> {
             .retain(|&key, &mut value| {
                 !self.type_mentions_def(key, def_id) && !self.type_mentions_def(value, def_id)
             });
+        // A rewired def body invalidates `refs_resolved` closure-memo entries
+        // that resolved through it (e.g. `declare global` augmentation of a
+        // lib interface, issue class: importMeta). Scanning the memo per
+        // rewire costs more than the memo saves — rewires arrive in bursts
+        // while a large lib closure is first materialized — so check def-level
+        // coverage in O(1): a rewire of a def never resolved by a completed
+        // walk (the burst case: first-touch resolution rewires the def before
+        // any walk completes) cannot have stale memo entries; a rewire of a
+        // covered def is rare and conservatively clears the whole memo
+        // (entries are pure speed memos — losing them only costs a re-walk).
+        if self.refs_resolved_def_closure.borrow().contains(&def_id) {
+            tracing::debug!(
+                target: "refs_resolved_memo",
+                def_id = def_id.0,
+                memo_len = self.refs_resolved.borrow().len(),
+                "covered-def rewire clears refs_resolved closure memo"
+            );
+            self.refs_resolved.borrow_mut().clear();
+            self.refs_resolved_def_closure.borrow_mut().clear();
+        }
     }
 
     pub(crate) fn persist_env_eval_cache_entries(&self, entries: Vec<(TypeId, TypeId)>) {

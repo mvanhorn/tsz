@@ -17,6 +17,19 @@ use tsz_scanner::SyntaxKind;
 use tsz_solver::TypeId;
 use tsz_solver::narrowing::NarrowingContext;
 
+/// Kill-switch for the `ensure_refs_resolved` closure memo, for byte-identical
+/// A/B comparison: `TSZ_DISABLE_REFS_RESOLVED_CLOSURE_MEMO=1` restores the
+/// pre-memo behavior (root-only memoization, full re-walk per distinct root).
+fn refs_resolved_closure_memo_disabled() -> bool {
+    use std::sync::OnceLock;
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var("TSZ_DISABLE_REFS_RESOLVED_CLOSURE_MEMO")
+            .map(|v| !v.is_empty() && v != "0")
+            .unwrap_or(false)
+    })
+}
+
 impl<'a> CheckerState<'a> {
     /// Merge overflow flags into the checker context (sticky: only ever sets to `true`).
     ///
@@ -1455,6 +1468,16 @@ impl<'a> CheckerState<'a> {
     // =========================================================================
 
     /// Ensure all Lazy/Ref types in a type are resolved into the type environment.
+    ///
+    /// Memoizes the full visited closure (not just the root) in
+    /// `ctx.refs_resolved` when the walk completes without exhausting either
+    /// fuel budget. Distinct walk roots that share a large referenced-type
+    /// subgraph — e.g. every distinct method signature on `Document`/`Window`
+    /// reaching the same DOM interface closure — then skip the shared subgraph
+    /// instead of re-traversing and re-resolving it per root. Skipping a
+    /// memoized subtree also skips its `get_type_of_symbol` type-query
+    /// re-runs; those are memoized in `symbol_types`, and the memo invariant
+    /// relies on them staying idempotent.
     pub(crate) fn ensure_refs_resolved(&mut self, type_id: TypeId) {
         use crate::state_domain::type_environment::lazy::{
             enter_refs_resolution_scope, exit_refs_resolution_scope,
@@ -1462,9 +1485,10 @@ impl<'a> CheckerState<'a> {
             increment_refs_resolution_fuel, refs_resolution_fuel_exhausted,
         };
 
-        if self.ctx.refs_resolved.contains(&type_id) {
+        if self.ctx.refs_resolved.borrow().contains(&type_id) {
             return;
         }
+        let closure_memo_enabled = !refs_resolved_closure_memo_disabled();
 
         let is_outermost = enter_refs_resolution_scope();
 
@@ -1478,6 +1502,26 @@ impl<'a> CheckerState<'a> {
             }
 
             if !visited_types.insert(current) {
+                continue;
+            }
+            // A prior closure-complete walk already resolved everything
+            // reachable from `current`: skip the expensive subgraph traversal
+            // (`walk_referenced_types`/`collect_type_queries` dominate the
+            // re-walk cost), but replay the cheap idempotent def re-inserts —
+            // `resolve_and_insert_def_type` is a cache hit that restores the
+            // `DefId -> TypeId` environment entries downstream evaluation
+            // resolves through.
+            if closure_memo_enabled
+                && current != type_id
+                && self.ctx.refs_resolved.borrow().contains(&current)
+            {
+                for &def_id in self.ctx.collect_lazy_def_ids_cached(current).iter() {
+                    if visited_def_ids.insert(def_id) {
+                        increment_refs_resolution_fuel();
+                        increment_global_resolution_fuel();
+                        let _ = self.resolve_and_insert_def_type(def_id);
+                    }
+                }
                 continue;
             }
 
@@ -1526,7 +1570,40 @@ impl<'a> CheckerState<'a> {
                 }
             }
         }
-        self.ctx.refs_resolved.insert(type_id);
+        // Memoize the interior of the walk only when the closure is complete:
+        // a fuel-truncated walk must not pin partially-resolved types as done
+        // (a later walk through them could still resolve defs this one missed,
+        // the regression class of issue #12144). Only the OUTERMOST walk
+        // extends — nested walks record just their root, because deeply nested
+        // completed walks re-inserting their overlapping visited sets cost more
+        // than the memo saves on inputs with a single large closure. The root
+        // is always recorded, matching the pre-memo behavior.
+        if closure_memo_enabled
+            && is_outermost
+            && !refs_resolution_fuel_exhausted()
+            && !global_resolution_fuel_exhausted()
+        {
+            // Memoize only def-bearing visited types: the worklist expands
+            // exclusively through resolved-def results, so a def-bearing node
+            // already shields its whole subtree from a later walk, while a
+            // def-free leaf expands to nothing and is only reachable through a
+            // def-bearing parent. Filtering keeps the full skip value at a
+            // fraction of the insert/rehash churn and probe-set size.
+            let def_bearing: Vec<TypeId> = visited_types
+                .into_iter()
+                .filter(|&ty| ty == type_id || !self.ctx.collect_lazy_def_ids_cached(ty).is_empty())
+                .collect();
+            self.ctx.refs_resolved.borrow_mut().extend(def_bearing);
+            // Record def-level coverage so a later rewire of one of these defs
+            // can invalidate the memo in O(1) (see
+            // `clear_type_evaluation_caches_for_def`).
+            self.ctx
+                .refs_resolved_def_closure
+                .borrow_mut()
+                .extend(visited_def_ids);
+        } else {
+            self.ctx.refs_resolved.borrow_mut().insert(type_id);
+        }
 
         if is_outermost {
             exit_refs_resolution_scope();
