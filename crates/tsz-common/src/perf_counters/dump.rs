@@ -121,7 +121,7 @@ impl PerfCounters {
             snap.resolver.package_json_reads,
             snap.resolver.candidate_paths_total,
             snap.identity.type_environment_raw_symbol_lazy_fallbacks,
-        ) + &Self::dump_compute_type_of_symbol_outcomes()
+        ) + &Self::dump_registered_counter_families(&snap)
             + &Self::dump_compute_type_of_symbol_interface_simple_object_non_primitive_annotation_residues(
                 &snap.compute_type_of_symbol_interface_simple_object_non_primitive_annotation_residues,
             )
@@ -131,20 +131,10 @@ impl PerfCounters {
             + &Self::dump_compute_type_of_symbol_interface_simple_object_type_reference_reject_residues(
                 &snap.compute_type_of_symbol_interface_simple_object_type_reference_reject_residues,
             )
-            + &Self::dump_cross_file_cache_miss_causes(&snap.cross_file_cache_miss_causes)
             + &Self::dump_cross_arena_symbol_miss_classification()
-            + &Self::dump_cross_arena_alias_shortcut_outcomes()
-            + &Self::dump_direct_cross_file_interface_lowering_outcomes()
-            + &Self::dump_direct_cross_file_interface_complex_reasons()
-            + &Self::dump_direct_actual_lib_alias_body_outcomes()
-            + &Self::dump_direct_source_file_type_alias_lowering_outcomes()
-            + &Self::dump_direct_source_file_type_alias_body_rejection_kinds()
-            + &Self::dump_direct_source_file_type_alias_type_reference_rejection_kinds()
-            + &Self::dump_direct_source_file_type_alias_first_type_reference_rejection_kinds()
             + &Self::dump_direct_source_file_type_alias_body_rejection_residues(
                 &snap.direct_source_file_type_alias_body_rejection_residues,
             )
-            + &Self::dump_direct_actual_lib_intl_interface_outcomes()
             + &Self::dump_delegate_declaration_file_miss_residues(
                 &snap.delegate_declaration_file_miss_residues,
             )
@@ -152,172 +142,46 @@ impl PerfCounters {
                 &snap.delegate_source_file_miss_residues,
             )
             + &Self::dump_lib_bootstrap(&snap)
-            + &Self::dump_source_file_symbol_arena_cache_eligibility_outcomes()
             + &Self::dump_slow_check_timings(&snap)
             + &Self::dump_by_reason()
     }
 
-    fn dump_compute_type_of_symbol_outcomes() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let source_total: u64 = c
-            .compute_type_of_symbol_source_outcome
-            .iter()
-            .map(load)
-            .sum();
-        let kind_total: u64 = c.compute_type_of_symbol_kind_outcome.iter().map(load).sum();
-        let interface_fastpath_total: u64 = c
-            .compute_type_of_symbol_interface_fastpath_outcome
-            .iter()
-            .map(load)
-            .sum();
-        let interface_callsite_total: u64 = c
-            .compute_type_of_symbol_interface_callsite_outcome
-            .iter()
-            .map(load)
-            .sum();
-        let interface_simple_object_total: u64 = c
-            .compute_type_of_symbol_interface_simple_object_outcome
-            .iter()
-            .map(load)
-            .sum();
-        let interface_simple_object_non_primitive_annotation_kind_total: u64 = c
-            .compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kind
-            .iter()
-            .map(load)
-            .sum();
-        let interface_simple_object_type_reference_reject_outcome_total: u64 = c
-            .compute_type_of_symbol_interface_simple_object_type_reference_reject_outcome
-            .iter()
-            .map(load)
-            .sum();
-        let interface_simple_object_actual_lib_type_reference_outcome_total: u64 = c
-            .compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcome
-            .iter()
-            .map(load)
-            .sum();
-        if source_total == 0
-            && kind_total == 0
-            && interface_fastpath_total == 0
-            && interface_callsite_total == 0
-            && interface_simple_object_total == 0
-            && interface_simple_object_non_primitive_annotation_kind_total == 0
-            && interface_simple_object_type_reference_reject_outcome_total == 0
-            && interface_simple_object_actual_lib_type_reference_outcome_total == 0
-        {
+    fn dump_registered_counter_families(snap: &PerfCounterSnapshot) -> String {
+        let mut out = String::new();
+        macro_rules! append_counter_family {
+            (
+                storage: $storage_field:ident,
+                count: $count_name:ident,
+                names: $names_name:ident,
+                snapshot: $snapshot_field:ident,
+                title: $dump_title:literal,
+                width: $dump_width:expr,
+            ) => {
+                out.push_str(&Self::dump_named_count_rows(
+                    $dump_title,
+                    &snap.$snapshot_field,
+                    $dump_width,
+                ));
+            };
+        }
+        for_each_perf_counter_display_family!(append_counter_family);
+        out
+    }
+
+    fn dump_named_count_rows(title: &str, rows: &[NamedCount], width: usize) -> String {
+        if rows.iter().all(|row| row.count == 0) {
             return String::new();
         }
 
-        let mut out = String::new();
-        if source_total > 0 {
-            out.push_str("\ncompute_type_of_symbol source outcomes:\n");
-            for (idx, name) in COMPUTE_TYPE_OF_SYMBOL_SOURCE_OUTCOME_NAMES
-                .iter()
-                .enumerate()
-            {
-                let count = load(&c.compute_type_of_symbol_source_outcome[idx]);
-                if count > 0 {
-                    out.push_str(&format!("  {name:<28} {count:>12}\n"));
-                }
-            }
-        }
-        if kind_total > 0 {
-            out.push_str("\ncompute_type_of_symbol kind outcomes:\n");
-            for (idx, name) in COMPUTE_TYPE_OF_SYMBOL_KIND_OUTCOME_NAMES.iter().enumerate() {
-                let count = load(&c.compute_type_of_symbol_kind_outcome[idx]);
-                if count > 0 {
-                    out.push_str(&format!("  {name:<28} {count:>12}\n"));
-                }
-            }
-        }
-        if interface_fastpath_total > 0 {
-            out.push_str("\ncompute_type_of_symbol interface fastpath outcomes:\n");
-            for (idx, name) in COMPUTE_TYPE_OF_SYMBOL_INTERFACE_FASTPATH_OUTCOME_NAMES
-                .iter()
-                .enumerate()
-            {
-                let count = load(&c.compute_type_of_symbol_interface_fastpath_outcome[idx]);
-                if count > 0 {
-                    out.push_str(&format!("  {name:<28} {count:>12}\n"));
-                }
-            }
-        }
-        if interface_callsite_total > 0 {
-            out.push_str("\ncompute_type_of_symbol interface callsite outcomes:\n");
-            for (idx, name) in COMPUTE_TYPE_OF_SYMBOL_INTERFACE_CALLSITE_OUTCOME_NAMES
-                .iter()
-                .enumerate()
-            {
-                let count = load(&c.compute_type_of_symbol_interface_callsite_outcome[idx]);
-                if count > 0 {
-                    out.push_str(&format!("  {name:<28} {count:>12}\n"));
-                }
-            }
-        }
-        if interface_simple_object_total > 0 {
-            out.push_str("\ncompute_type_of_symbol interface simple-object outcomes:\n");
-            for (idx, name) in COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_OUTCOME_NAMES
-                .iter()
-                .enumerate()
-            {
-                let count = load(&c.compute_type_of_symbol_interface_simple_object_outcome[idx]);
-                if count > 0 {
-                    out.push_str(&format!("  {name:<28} {count:>12}\n"));
-                }
-            }
-        }
-        if interface_simple_object_non_primitive_annotation_kind_total > 0 {
-            out.push_str(
-                "\ncompute_type_of_symbol interface simple-object non-primitive annotation kinds:\n",
-            );
-            for (idx, name) in
-                COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_NON_PRIMITIVE_ANNOTATION_KIND_NAMES
-                    .iter()
-                    .enumerate()
-            {
-                let count = load(
-                    &c.compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kind
-                        [idx],
-                );
-                if count > 0 {
-                    out.push_str(&format!("  {name:<28} {count:>12}\n"));
-                }
-            }
-        }
-        if interface_simple_object_type_reference_reject_outcome_total > 0 {
-            out.push_str(
-                "\ncompute_type_of_symbol interface simple-object type-reference reject outcomes:\n",
-            );
-            for (idx, name) in
-                COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_TYPE_REFERENCE_REJECT_OUTCOME_NAMES
-                    .iter()
-                    .enumerate()
-            {
-                let count = load(
-                    &c.compute_type_of_symbol_interface_simple_object_type_reference_reject_outcome
-                        [idx],
-                );
-                if count > 0 {
-                    out.push_str(&format!("  {name:<28} {count:>12}\n"));
-                }
-            }
-        }
-        if interface_simple_object_actual_lib_type_reference_outcome_total > 0 {
-            out.push_str(
-                "\ncompute_type_of_symbol interface simple-object actual-lib type-reference outcomes:\n",
-            );
-            for (idx, name) in
-                COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_ACTUAL_LIB_TYPE_REFERENCE_OUTCOME_NAMES
-                    .iter()
-                    .enumerate()
-            {
-                let count = load(
-                    &c.compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcome
-                        [idx],
-                );
-                if count > 0 {
-                    out.push_str(&format!("  {name:<28} {count:>12}\n"));
-                }
+        let mut out = String::from(title);
+        for row in rows {
+            if row.count > 0 {
+                out.push_str(&format!(
+                    "  {:<width$} {:>12}\n",
+                    row.name,
+                    row.count,
+                    width = width
+                ));
             }
         }
         out
@@ -382,24 +246,6 @@ impl PerfCounters {
                 row.property.as_deref().unwrap_or("<unknown>"),
                 row.count,
             ));
-        }
-        out
-    }
-
-    /// Why canonical cross-file query bucket reads returned `None` (see
-    /// `CrossFileCacheMissCause`). `bucket_empty` is the expected first-miss
-    /// case; a large `sentinel_error_unknown` count means completed
-    /// `ERROR`/`UNKNOWN` answers are being recomputed instead of replayed.
-    fn dump_cross_file_cache_miss_causes(causes: &[NamedCount]) -> String {
-        let total: u64 = causes.iter().map(|c| c.count).sum();
-        if total == 0 {
-            return String::new();
-        }
-        let mut out = String::from("\nCross-file query bucket miss causes:\n");
-        for cause in causes {
-            if cause.count > 0 {
-                out.push_str(&format!("  {:<28} {:>12}\n", cause.name, cause.count));
-            }
         }
         out
     }
@@ -478,206 +324,6 @@ impl PerfCounters {
         out
     }
 
-    fn dump_cross_arena_alias_shortcut_outcomes() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .delegate_cross_arena_alias_shortcut_outcome
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out = String::from("\nDelegateCrossArenaSymbol alias shortcut outcomes:\n");
-        for (idx, name) in CROSS_ARENA_ALIAS_SHORTCUT_OUTCOME_NAMES.iter().enumerate() {
-            let count = load(&c.delegate_cross_arena_alias_shortcut_outcome[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<28} {count:>12}\n"));
-            }
-        }
-        out
-    }
-
-    fn dump_direct_cross_file_interface_lowering_outcomes() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .direct_cross_file_interface_lowering_outcome
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out = String::from("\nDirect cross-file interface lowering outcomes:\n");
-        for (idx, name) in DIRECT_CROSS_FILE_INTERFACE_LOWERING_OUTCOME_NAMES
-            .iter()
-            .enumerate()
-        {
-            let count = load(&c.direct_cross_file_interface_lowering_outcome[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<28} {count:>12}\n"));
-            }
-        }
-        out
-    }
-
-    fn dump_direct_cross_file_interface_complex_reasons() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .direct_cross_file_interface_complex_reason
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out = String::from("\nDirect cross-file interface complex reasons:\n");
-        for (idx, name) in DIRECT_CROSS_FILE_INTERFACE_COMPLEX_REASON_NAMES
-            .iter()
-            .enumerate()
-        {
-            let count = load(&c.direct_cross_file_interface_complex_reason[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<28} {count:>12}\n"));
-            }
-        }
-        out
-    }
-
-    fn dump_direct_actual_lib_alias_body_outcomes() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .direct_actual_lib_alias_body_outcome
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out = String::from("\nDirect actual-lib alias body outcomes:\n");
-        for (idx, name) in DIRECT_ACTUAL_LIB_ALIAS_BODY_OUTCOME_NAMES
-            .iter()
-            .enumerate()
-        {
-            let count = load(&c.direct_actual_lib_alias_body_outcome[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<36} {count:>12}\n"));
-            }
-        }
-        out
-    }
-
-    fn dump_direct_source_file_type_alias_lowering_outcomes() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .direct_source_file_type_alias_lowering_outcome
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out = String::from("\nDirect source-file type-alias lowering outcomes:\n");
-        for (idx, name) in DIRECT_SOURCE_FILE_TYPE_ALIAS_LOWERING_OUTCOME_NAMES
-            .iter()
-            .enumerate()
-        {
-            let count = load(&c.direct_source_file_type_alias_lowering_outcome[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<36} {count:>12}\n"));
-            }
-        }
-        out
-    }
-
-    fn dump_direct_source_file_type_alias_body_rejection_kinds() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .direct_source_file_type_alias_body_rejection_kind
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out = String::from("\nDirect source-file type-alias body rejection kinds:\n");
-        for (idx, name) in DIRECT_SOURCE_FILE_TYPE_ALIAS_BODY_REJECTION_KIND_NAMES
-            .iter()
-            .enumerate()
-        {
-            let count = load(&c.direct_source_file_type_alias_body_rejection_kind[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<36} {count:>12}\n"));
-            }
-        }
-        out
-    }
-
-    fn dump_direct_source_file_type_alias_type_reference_rejection_kinds() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .direct_source_file_type_alias_type_reference_rejection_kind
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out =
-            String::from("\nDirect source-file type-alias type-reference rejection kinds:\n");
-        for (idx, name) in DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_NAMES
-            .iter()
-            .enumerate()
-        {
-            let count = load(&c.direct_source_file_type_alias_type_reference_rejection_kind[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<44} {count:>12}\n"));
-            }
-        }
-        out
-    }
-
-    fn dump_direct_source_file_type_alias_first_type_reference_rejection_kinds() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .direct_source_file_type_alias_first_type_reference_rejection_kind
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out =
-            String::from("\nDirect source-file type-alias first type-reference rejection kinds:\n");
-        for (idx, name) in DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_NAMES
-            .iter()
-            .enumerate()
-        {
-            let count =
-                load(&c.direct_source_file_type_alias_first_type_reference_rejection_kind[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<44} {count:>12}\n"));
-            }
-        }
-        out
-    }
-
     fn dump_direct_source_file_type_alias_body_rejection_residues(
         rows: &[DirectSourceFileTypeAliasBodyRejectionResidue],
     ) -> String {
@@ -716,56 +362,6 @@ impl PerfCounters {
                 non_lowerable_leaf_name,
                 row.count,
             ));
-        }
-        out
-    }
-
-    fn dump_direct_actual_lib_intl_interface_outcomes() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .direct_actual_lib_intl_interface_outcome
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out = String::from("\nDirect actual-lib Intl interface outcomes:\n");
-        for (idx, name) in DIRECT_ACTUAL_LIB_INTL_INTERFACE_OUTCOME_NAMES
-            .iter()
-            .enumerate()
-        {
-            let count = load(&c.direct_actual_lib_intl_interface_outcome[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<36} {count:>12}\n"));
-            }
-        }
-        out
-    }
-
-    fn dump_source_file_symbol_arena_cache_eligibility_outcomes() -> String {
-        let c = counters();
-        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let total: u64 = c
-            .source_file_symbol_arena_cache_eligibility_outcome
-            .iter()
-            .map(load)
-            .sum();
-        if total == 0 {
-            return String::new();
-        }
-
-        let mut out = String::from("\nSource-file symbol-arena cache eligibility outcomes:\n");
-        for (idx, name) in SOURCE_FILE_SYMBOL_ARENA_CACHE_ELIGIBILITY_OUTCOME_NAMES
-            .iter()
-            .enumerate()
-        {
-            let count = load(&c.source_file_symbol_arena_cache_eligibility_outcome[idx]);
-            if count > 0 {
-                out.push_str(&format!("  {name:<32} {count:>12}\n"));
-            }
         }
         out
     }

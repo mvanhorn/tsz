@@ -111,4 +111,67 @@ mod dump_tests {
             );
         }
     }
+
+    #[test]
+    fn registered_counter_families_round_trip_through_snapshot_and_dump() {
+        force_enable_perf_counters_for_tests();
+        let c = counters();
+
+        macro_rules! assert_registered_family {
+            (
+                storage: $storage_field:ident,
+                count: $count_name:ident,
+                names: $names_name:ident,
+                snapshot: $snapshot_field:ident,
+                title: $dump_title:literal,
+                width: $dump_width:expr,
+            ) => {{
+                let names = &$names_name;
+                assert_eq!(
+                    names.len(),
+                    $count_name,
+                    "{} names table must match its generated count",
+                    stringify!($storage_field)
+                );
+
+                for idx in 0..$count_name {
+                    c.$storage_field[idx].fetch_add(1, Ordering::Relaxed);
+                }
+
+                let snap = PerfCounters::snapshot();
+                let rows = &snap.$snapshot_field;
+                assert_eq!(
+                    rows.len(),
+                    names.len(),
+                    "{} snapshot rows must match its names table",
+                    stringify!($snapshot_field)
+                );
+                for (idx, row) in rows.iter().enumerate() {
+                    assert_eq!(
+                        row.name,
+                        names[idx],
+                        "{} snapshot row {idx} drifted from the names table",
+                        stringify!($snapshot_field)
+                    );
+                    assert!(
+                        row.count > 0,
+                        "{} snapshot row `{}` did not observe its bumped bucket",
+                        stringify!($snapshot_field),
+                        row.name
+                    );
+                }
+
+                let dump = PerfCounters::dump_string();
+                for name in names {
+                    assert!(
+                        dump.contains(name),
+                        "{} dump omitted registered bucket `{name}`:\n{dump}",
+                        stringify!($storage_field)
+                    );
+                }
+            }};
+        }
+
+        for_each_perf_counter_display_family!(assert_registered_family);
+    }
 }

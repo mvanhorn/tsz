@@ -384,6 +384,21 @@ pub struct NamedCount {
     pub count: u64,
 }
 
+macro_rules! define_perf_counter_snapshot_method {
+    (
+        storage: $storage_field:ident,
+        count: $count_name:ident,
+        names: $names_name:ident,
+        snapshot: $snapshot_field:ident,
+        title: $dump_title:literal,
+        width: $dump_width:expr,
+    ) => {
+        fn $snapshot_field(c: &PerfCounters) -> Vec<NamedCount> {
+            Self::snapshot_named_counts(&$names_name, &c.$storage_field)
+        }
+    };
+}
+
 /// `DelegateCrossArenaSymbol` miss classification, as JSON.
 ///
 /// Counterpart of `dump_cross_arena_symbol_miss_classification`'s text
@@ -497,6 +512,19 @@ pub struct InternerCounters {
 }
 
 impl PerfCounters {
+    for_each_perf_counter_display_family!(define_perf_counter_snapshot_method);
+
+    fn snapshot_named_counts(names: &[&'static str], counters: &[AtomicU64]) -> Vec<NamedCount> {
+        names
+            .iter()
+            .zip(counters.iter())
+            .map(|(&name, counter)| NamedCount {
+                name,
+                count: counter.load(Ordering::Relaxed),
+            })
+            .collect()
+    }
+
     /// Load every atomic into a [`PerfCounterSnapshot`] in a single pass.
     /// Cheap (one relaxed load per counter); both `dump_string` and
     /// `write_json_to` should eventually share this path so they cannot
@@ -654,156 +682,49 @@ impl PerfCounters {
             delegate_declaration_file_miss_residues:
                 Self::snapshot_delegate_declaration_file_miss_residues(),
             delegate_source_file_miss_residues: Self::snapshot_delegate_source_file_miss_residues(),
-            alias_shortcut_outcomes: (0..CROSS_ARENA_ALIAS_SHORTCUT_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: CROSS_ARENA_ALIAS_SHORTCUT_OUTCOME_NAMES[i],
-                    count: load(&c.delegate_cross_arena_alias_shortcut_outcome[i]),
-                })
-                .collect(),
-            compute_type_of_symbol_source_outcomes: (0
-                ..COMPUTE_TYPE_OF_SYMBOL_SOURCE_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: COMPUTE_TYPE_OF_SYMBOL_SOURCE_OUTCOME_NAMES[i],
-                    count: load(&c.compute_type_of_symbol_source_outcome[i]),
-                })
-                .collect(),
-            compute_type_of_symbol_kind_outcomes: (0..COMPUTE_TYPE_OF_SYMBOL_KIND_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: COMPUTE_TYPE_OF_SYMBOL_KIND_OUTCOME_NAMES[i],
-                    count: load(&c.compute_type_of_symbol_kind_outcome[i]),
-                })
-                .collect(),
-            compute_type_of_symbol_interface_fastpath_outcomes: (0
-                ..COMPUTE_TYPE_OF_SYMBOL_INTERFACE_FASTPATH_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: COMPUTE_TYPE_OF_SYMBOL_INTERFACE_FASTPATH_OUTCOME_NAMES[i],
-                    count: load(&c.compute_type_of_symbol_interface_fastpath_outcome[i]),
-                })
-                .collect(),
-            compute_type_of_symbol_interface_callsite_outcomes: (0
-                ..COMPUTE_TYPE_OF_SYMBOL_INTERFACE_CALLSITE_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: COMPUTE_TYPE_OF_SYMBOL_INTERFACE_CALLSITE_OUTCOME_NAMES[i],
-                    count: load(&c.compute_type_of_symbol_interface_callsite_outcome[i]),
-                })
-                .collect(),
-            compute_type_of_symbol_interface_simple_object_outcomes: (0
-                ..COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_OUTCOME_NAMES[i],
-                    count: load(&c.compute_type_of_symbol_interface_simple_object_outcome[i]),
-                })
-                .collect(),
-            compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kinds: (0
-                ..COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_NON_PRIMITIVE_ANNOTATION_KIND_COUNT)
-                .map(|i| NamedCount {
-                    name: COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_NON_PRIMITIVE_ANNOTATION_KIND_NAMES[i],
-                    count: load(
-                        &c.compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kind
-                            [i],
-                    ),
-                })
-                .collect(),
+            alias_shortcut_outcomes: Self::alias_shortcut_outcomes(c),
+            compute_type_of_symbol_source_outcomes: Self::compute_type_of_symbol_source_outcomes(c),
+            compute_type_of_symbol_kind_outcomes: Self::compute_type_of_symbol_kind_outcomes(c),
+            compute_type_of_symbol_interface_fastpath_outcomes:
+                Self::compute_type_of_symbol_interface_fastpath_outcomes(c),
+            compute_type_of_symbol_interface_callsite_outcomes:
+                Self::compute_type_of_symbol_interface_callsite_outcomes(c),
+            compute_type_of_symbol_interface_simple_object_outcomes:
+                Self::compute_type_of_symbol_interface_simple_object_outcomes(c),
+            compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kinds:
+                Self::compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kinds(
+                    c,
+                ),
             compute_type_of_symbol_interface_simple_object_non_primitive_annotation_residues:
                 Self::snapshot_compute_type_of_symbol_interface_simple_object_non_primitive_annotation_residues(),
             compute_type_of_symbol_interface_simple_object_declaration_provenance_residues:
                 Self::snapshot_compute_type_of_symbol_interface_simple_object_declaration_provenance_residues(),
-            compute_type_of_symbol_interface_simple_object_type_reference_reject_outcomes: (0
-                ..COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_TYPE_REFERENCE_REJECT_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_TYPE_REFERENCE_REJECT_OUTCOME_NAMES[i],
-                    count: load(
-                        &c.compute_type_of_symbol_interface_simple_object_type_reference_reject_outcome
-                            [i],
-                    ),
-                })
-                .collect(),
-            compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcomes: (0
-                ..COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_ACTUAL_LIB_TYPE_REFERENCE_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_ACTUAL_LIB_TYPE_REFERENCE_OUTCOME_NAMES[i],
-                    count: load(
-                        &c.compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcome
-                            [i],
-                    ),
-                })
-                .collect(),
+            compute_type_of_symbol_interface_simple_object_type_reference_reject_outcomes:
+                Self::compute_type_of_symbol_interface_simple_object_type_reference_reject_outcomes(
+                    c,
+                ),
+            compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcomes:
+                Self::compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcomes(c),
             compute_type_of_symbol_interface_simple_object_type_reference_reject_residues:
                 Self::snapshot_compute_type_of_symbol_interface_simple_object_type_reference_reject_residues(),
-            direct_interface_lowering_outcomes: (0
-                ..DIRECT_CROSS_FILE_INTERFACE_LOWERING_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: DIRECT_CROSS_FILE_INTERFACE_LOWERING_OUTCOME_NAMES[i],
-                    count: load(&c.direct_cross_file_interface_lowering_outcome[i]),
-                })
-                .collect(),
-            direct_interface_complex_reasons: (0
-                ..DIRECT_CROSS_FILE_INTERFACE_COMPLEX_REASON_COUNT)
-                .map(|i| NamedCount {
-                    name: DIRECT_CROSS_FILE_INTERFACE_COMPLEX_REASON_NAMES[i],
-                    count: load(&c.direct_cross_file_interface_complex_reason[i]),
-                })
-                .collect(),
-            direct_actual_lib_alias_body_outcomes: (0..DIRECT_ACTUAL_LIB_ALIAS_BODY_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: DIRECT_ACTUAL_LIB_ALIAS_BODY_OUTCOME_NAMES[i],
-                    count: load(&c.direct_actual_lib_alias_body_outcome[i]),
-                })
-                .collect(),
-            direct_source_file_type_alias_lowering_outcomes: (0
-                ..DIRECT_SOURCE_FILE_TYPE_ALIAS_LOWERING_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: DIRECT_SOURCE_FILE_TYPE_ALIAS_LOWERING_OUTCOME_NAMES[i],
-                    count: load(&c.direct_source_file_type_alias_lowering_outcome[i]),
-                })
-                .collect(),
-            direct_source_file_type_alias_body_rejection_kinds: (0
-                ..DIRECT_SOURCE_FILE_TYPE_ALIAS_BODY_REJECTION_KIND_COUNT)
-                .map(|i| NamedCount {
-                    name: DIRECT_SOURCE_FILE_TYPE_ALIAS_BODY_REJECTION_KIND_NAMES[i],
-                    count: load(&c.direct_source_file_type_alias_body_rejection_kind[i]),
-                })
-                .collect(),
-            direct_source_file_type_alias_type_reference_rejection_kinds: (0
-                ..DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_COUNT)
-                .map(|i| NamedCount {
-                    name: DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_NAMES[i],
-                    count: load(
-                        &c.direct_source_file_type_alias_type_reference_rejection_kind[i],
-                    ),
-                })
-                .collect(),
-            direct_source_file_type_alias_first_type_reference_rejection_kinds: (0
-                ..DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_COUNT)
-                .map(|i| NamedCount {
-                    name: DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_NAMES[i],
-                    count: load(
-                        &c.direct_source_file_type_alias_first_type_reference_rejection_kind[i],
-                    ),
-                })
-                .collect(),
+            direct_interface_lowering_outcomes: Self::direct_interface_lowering_outcomes(c),
+            direct_interface_complex_reasons: Self::direct_interface_complex_reasons(c),
+            direct_actual_lib_alias_body_outcomes: Self::direct_actual_lib_alias_body_outcomes(c),
+            direct_source_file_type_alias_lowering_outcomes:
+                Self::direct_source_file_type_alias_lowering_outcomes(c),
+            direct_source_file_type_alias_body_rejection_kinds:
+                Self::direct_source_file_type_alias_body_rejection_kinds(c),
+            direct_source_file_type_alias_type_reference_rejection_kinds:
+                Self::direct_source_file_type_alias_type_reference_rejection_kinds(c),
+            direct_source_file_type_alias_first_type_reference_rejection_kinds:
+                Self::direct_source_file_type_alias_first_type_reference_rejection_kinds(c),
             direct_source_file_type_alias_body_rejection_residues:
                 Self::snapshot_direct_source_file_type_alias_body_rejection_residues(),
-            direct_actual_lib_intl_interface_outcomes: (0
-                ..DIRECT_ACTUAL_LIB_INTL_INTERFACE_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: DIRECT_ACTUAL_LIB_INTL_INTERFACE_OUTCOME_NAMES[i],
-                    count: load(&c.direct_actual_lib_intl_interface_outcome[i]),
-                })
-                .collect(),
-            cross_file_cache_miss_causes: (0..CROSS_FILE_CACHE_MISS_CAUSE_COUNT)
-                .map(|i| NamedCount {
-                    name: CROSS_FILE_CACHE_MISS_CAUSE_NAMES[i],
-                    count: load(&c.cross_file_cache_miss_cause[i]),
-                })
-                .collect(),
-            source_file_symbol_arena_cache_eligibility_outcomes: (0
-                ..SOURCE_FILE_SYMBOL_ARENA_CACHE_ELIGIBILITY_OUTCOME_COUNT)
-                .map(|i| NamedCount {
-                    name: SOURCE_FILE_SYMBOL_ARENA_CACHE_ELIGIBILITY_OUTCOME_NAMES[i],
-                    count: load(&c.source_file_symbol_arena_cache_eligibility_outcome[i]),
-                })
-                .collect(),
+            direct_actual_lib_intl_interface_outcomes:
+                Self::direct_actual_lib_intl_interface_outcomes(c),
+            cross_file_cache_miss_causes: Self::cross_file_cache_miss_causes(c),
+            source_file_symbol_arena_cache_eligibility_outcomes:
+                Self::source_file_symbol_arena_cache_eligibility_outcomes(c),
             slow_check_file_timings: Self::snapshot_slow_check_file_timings(),
             slow_check_statement_timings: Self::snapshot_slow_check_statement_timings(),
             slow_type_alias_check_timings: Self::snapshot_slow_type_alias_check_timings(),

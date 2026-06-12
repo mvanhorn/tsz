@@ -2,6 +2,7 @@
 /// dump time.
 pub struct PerfCounters {
     pub enabled: AtomicBool,
+    pub bucket_storage: PerfCounterBucketStorage,
 
     // ─── delegation / cross-arena resolution ─────────────────────────────
     pub delegate_cross_arena_calls: AtomicU64,
@@ -20,61 +21,12 @@ pub struct PerfCounters {
     pub cross_file_type_params_cache_hits: AtomicU64,
     pub cross_file_type_params_cache_misses: AtomicU64,
     pub delegate_max_recursion_depth: AtomicU64,
-    /// `DelegateCrossArenaSymbol` misses classified by how the target arena
-    /// was found. This is a subset of `delegate_cross_arena_misses`.
-    pub delegate_cross_arena_symbol_miss_by_source:
-        [AtomicU64; CROSS_ARENA_SYMBOL_MISS_SOURCE_COUNT],
-    /// `DelegateCrossArenaSymbol` misses classified by target symbol kind.
-    pub delegate_cross_arena_symbol_miss_by_kind: [AtomicU64; CROSS_ARENA_SYMBOL_MISS_KIND_COUNT],
     pub delegate_cross_arena_symbol_miss_target_declaration_file: AtomicU64,
     pub delegate_cross_arena_symbol_miss_target_source_file: AtomicU64,
-    /// Outcome buckets for the no-child alias shortcut attempted before a
-    /// `DelegateCrossArenaSymbol` miss constructs a child checker.
-    pub delegate_cross_arena_alias_shortcut_outcome:
-        [AtomicU64; CROSS_ARENA_ALIAS_SHORTCUT_OUTCOME_COUNT],
-    /// Outcome buckets for direct cross-file interface lowering attempts.
-    pub direct_cross_file_interface_lowering_outcome:
-        [AtomicU64; DIRECT_CROSS_FILE_INTERFACE_LOWERING_OUTCOME_COUNT],
-    /// Reason buckets for complex direct cross-file interface declarations.
-    pub direct_cross_file_interface_complex_reason:
-        [AtomicU64; DIRECT_CROSS_FILE_INTERFACE_COMPLEX_REASON_COUNT],
-    /// Outcome buckets for direct actual-lib alias-body attempts.
-    pub direct_actual_lib_alias_body_outcome:
-        [AtomicU64; DIRECT_ACTUAL_LIB_ALIAS_BODY_OUTCOME_COUNT],
-    /// Outcome buckets for direct source-file type-alias lowering attempts.
-    pub direct_source_file_type_alias_lowering_outcome:
-        [AtomicU64; DIRECT_SOURCE_FILE_TYPE_ALIAS_LOWERING_OUTCOME_COUNT],
-    /// Root syntax family for source-file alias bodies rejected by the direct
-    /// lowering proof.
-    pub direct_source_file_type_alias_body_rejection_kind:
-        [AtomicU64; DIRECT_SOURCE_FILE_TYPE_ALIAS_BODY_REJECTION_KIND_COUNT],
-    /// Structural subtype for root `TypeReference` alias bodies rejected by
-    /// the direct-lowering proof.
-    pub direct_source_file_type_alias_type_reference_rejection_kind:
-        [AtomicU64; DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_COUNT],
-    /// First nested `TypeReference` rejection seen per rejected source-file
-    /// alias body. This is one bucket per rejected alias, unlike the all-refs
-    /// counter above.
-    pub direct_source_file_type_alias_first_type_reference_rejection_kind:
-        [AtomicU64; DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_COUNT],
-    /// Outcome buckets for direct actual-lib Intl interface attempts.
-    pub direct_actual_lib_intl_interface_outcome:
-        [AtomicU64; DIRECT_ACTUAL_LIB_INTL_INTERFACE_OUTCOME_COUNT],
     /// Track 7 stable-identity migration counter: times
     /// `TypeEnvironment::resolve_lazy` had to treat a `DefId` value as a raw
     /// `SymbolId` and redirect it to the real `DefId`.
     pub type_environment_raw_symbol_lazy_fallbacks: AtomicU64,
-    /// Why each `cached_cross_file_*` reader returned `None`. See
-    /// [`CrossFileCacheMissCause`] for the bucket semantics. Sum of
-    /// all buckets equals the flat miss count for the four reader
-    /// helpers in `crates/tsz-checker/src/context/cross_file_query.rs`.
-    pub cross_file_cache_miss_cause: [AtomicU64; CROSS_FILE_CACHE_MISS_CAUSE_COUNT],
-    /// Source-file symbol-arena cache eligibility/rejection buckets for
-    /// `DelegateCrossArenaSymbol` delegations. This classifies the remaining
-    /// post-#6191 symbol-arena residue before we widen any cache keys or direct
-    /// lowering paths.
-    pub source_file_symbol_arena_cache_eligibility_outcome:
-        [AtomicU64; SOURCE_FILE_SYMBOL_ARENA_CACHE_ELIGIBILITY_OUTCOME_COUNT],
 
     // --- lib bootstrap ----------------------------------------------------
     pub lib_snapshot_set_load_attempts: AtomicU64,
@@ -92,10 +44,6 @@ pub struct PerfCounters {
     // ─── checker construction ────────────────────────────────────────────
     pub checker_state_constructed: AtomicU64,
     pub checker_state_with_parent_cache_constructed: AtomicU64,
-    /// Per-`CheckerCreationReason` breakdown of `with_parent_cache` calls.
-    /// `with_parent_cache_by_reason[reason as usize]` is the count for that
-    /// site. Total equals `checker_state_with_parent_cache_constructed`.
-    pub with_parent_cache_by_reason: [AtomicU64; CHECKER_CREATION_REASON_COUNT],
 
     // ─── checker file-session ────────────────────────────────────────────
     /// Number of times `CheckerContext::reset_for_next_file()` has been
@@ -122,15 +70,6 @@ pub struct PerfCounters {
     pub copy_symbol_file_targets_len_ge_10k: AtomicU64,
     pub copy_symbol_file_targets_len_ge_100k: AtomicU64,
     pub copy_symbol_file_targets_len_ge_1m: AtomicU64,
-    /// Per-`CheckerCreationReason` breakdown of overlay-copy calls.
-    pub overlay_copy_calls_by_reason: [AtomicU64; CHECKER_CREATION_REASON_COUNT],
-    /// Per-`CheckerCreationReason` breakdown of overlay entries copied
-    /// (sum of `parent.cross_file_symbol_targets.len()` at each call).
-    pub overlay_copy_entries_by_reason: [AtomicU64; CHECKER_CREATION_REASON_COUNT],
-    /// Per-`CheckerCreationReason` max overlay size observed at call time.
-    /// Updated via [`record_max`] so the report shows the worst single
-    /// clone per reason, not just the average.
-    pub overlay_copy_max_entries_by_reason: [AtomicU64; CHECKER_CREATION_REASON_COUNT],
 
     // ─── solver relation limit-result cache (issue #13241) ──────────────
     /// Times a budget-conditional `LimitTrue` relation entry short-circuited
@@ -167,22 +106,6 @@ pub struct PerfCounters {
     pub compute_type_of_symbol_calls: AtomicU64,
     pub compute_type_of_symbol_cache_hits: AtomicU64,
     pub compute_type_of_symbol_interface_simple_object_fastpath_hits: AtomicU64,
-    pub compute_type_of_symbol_source_outcome:
-        [AtomicU64; COMPUTE_TYPE_OF_SYMBOL_SOURCE_OUTCOME_COUNT],
-    pub compute_type_of_symbol_kind_outcome: [AtomicU64; COMPUTE_TYPE_OF_SYMBOL_KIND_OUTCOME_COUNT],
-    pub compute_type_of_symbol_interface_fastpath_outcome:
-        [AtomicU64; COMPUTE_TYPE_OF_SYMBOL_INTERFACE_FASTPATH_OUTCOME_COUNT],
-    pub compute_type_of_symbol_interface_callsite_outcome:
-        [AtomicU64; COMPUTE_TYPE_OF_SYMBOL_INTERFACE_CALLSITE_OUTCOME_COUNT],
-    pub compute_type_of_symbol_interface_simple_object_outcome:
-        [AtomicU64; COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_OUTCOME_COUNT],
-    pub compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kind: [AtomicU64;
-        COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_NON_PRIMITIVE_ANNOTATION_KIND_COUNT],
-    pub compute_type_of_symbol_interface_simple_object_type_reference_reject_outcome: [AtomicU64;
-        COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_TYPE_REFERENCE_REJECT_OUTCOME_COUNT],
-    pub compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcome:
-        [AtomicU64;
-            COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_ACTUAL_LIB_TYPE_REFERENCE_OUTCOME_COUNT],
     pub property_classification_calls: AtomicU64,
     pub property_classification_string_fallback_source_lookups: AtomicU64,
     pub property_classification_string_fallback_target_names: AtomicU64,
@@ -199,10 +122,19 @@ pub struct PerfCounters {
 
 static COUNTERS: OnceLock<PerfCounters> = OnceLock::new();
 
+impl std::ops::Deref for PerfCounters {
+    type Target = PerfCounterBucketStorage;
+
+    fn deref(&self) -> &Self::Target {
+        &self.bucket_storage
+    }
+}
+
 impl PerfCounters {
     const fn new_zero() -> Self {
         Self {
             enabled: AtomicBool::new(false),
+            bucket_storage: PerfCounterBucketStorage::new_zero(),
             delegate_cross_arena_calls: AtomicU64::new(0),
             delegate_cross_arena_cache_hits_lib: AtomicU64::new(0),
             delegate_cross_arena_cache_hits_cross_file: AtomicU64::new(0),
@@ -211,37 +143,9 @@ impl PerfCounters {
             cross_file_type_params_cache_hits: AtomicU64::new(0),
             cross_file_type_params_cache_misses: AtomicU64::new(0),
             delegate_max_recursion_depth: AtomicU64::new(0),
-            delegate_cross_arena_symbol_miss_by_source: [const { AtomicU64::new(0) };
-                CROSS_ARENA_SYMBOL_MISS_SOURCE_COUNT],
-            delegate_cross_arena_symbol_miss_by_kind: [const { AtomicU64::new(0) };
-                CROSS_ARENA_SYMBOL_MISS_KIND_COUNT],
             delegate_cross_arena_symbol_miss_target_declaration_file: AtomicU64::new(0),
             delegate_cross_arena_symbol_miss_target_source_file: AtomicU64::new(0),
-            delegate_cross_arena_alias_shortcut_outcome: [const { AtomicU64::new(0) };
-                CROSS_ARENA_ALIAS_SHORTCUT_OUTCOME_COUNT],
-            direct_cross_file_interface_lowering_outcome: [const { AtomicU64::new(0) };
-                DIRECT_CROSS_FILE_INTERFACE_LOWERING_OUTCOME_COUNT],
-            direct_cross_file_interface_complex_reason: [const { AtomicU64::new(0) };
-                DIRECT_CROSS_FILE_INTERFACE_COMPLEX_REASON_COUNT],
-            direct_actual_lib_alias_body_outcome: [const { AtomicU64::new(0) };
-                DIRECT_ACTUAL_LIB_ALIAS_BODY_OUTCOME_COUNT],
-            direct_source_file_type_alias_lowering_outcome: [const { AtomicU64::new(0) };
-                DIRECT_SOURCE_FILE_TYPE_ALIAS_LOWERING_OUTCOME_COUNT],
-            direct_source_file_type_alias_body_rejection_kind: [const { AtomicU64::new(0) };
-                DIRECT_SOURCE_FILE_TYPE_ALIAS_BODY_REJECTION_KIND_COUNT],
-            direct_source_file_type_alias_type_reference_rejection_kind: [const { AtomicU64::new(0) };
-                DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_COUNT],
-            direct_source_file_type_alias_first_type_reference_rejection_kind: [const {
-                AtomicU64::new(0)
-            };
-                DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_COUNT],
-            direct_actual_lib_intl_interface_outcome: [const { AtomicU64::new(0) };
-                DIRECT_ACTUAL_LIB_INTL_INTERFACE_OUTCOME_COUNT],
             type_environment_raw_symbol_lazy_fallbacks: AtomicU64::new(0),
-            cross_file_cache_miss_cause: [const { AtomicU64::new(0) };
-                CROSS_FILE_CACHE_MISS_CAUSE_COUNT],
-            source_file_symbol_arena_cache_eligibility_outcome: [const { AtomicU64::new(0) };
-                SOURCE_FILE_SYMBOL_ARENA_CACHE_ELIGIBILITY_OUTCOME_COUNT],
             lib_snapshot_set_load_attempts: AtomicU64::new(0),
             lib_snapshot_set_load_hits: AtomicU64::new(0),
             lib_snapshot_set_load_misses: AtomicU64::new(0),
@@ -255,8 +159,6 @@ impl PerfCounters {
             checker_lib_clone_elapsed_ns_max: AtomicU64::new(0),
             checker_state_constructed: AtomicU64::new(0),
             checker_state_with_parent_cache_constructed: AtomicU64::new(0),
-            with_parent_cache_by_reason: [const { AtomicU64::new(0) };
-                CHECKER_CREATION_REASON_COUNT],
             file_session_resets: AtomicU64::new(0),
             copy_symbol_file_targets_calls: AtomicU64::new(0),
             copy_symbol_file_targets_entries_total: AtomicU64::new(0),
@@ -265,12 +167,6 @@ impl PerfCounters {
             copy_symbol_file_targets_len_ge_10k: AtomicU64::new(0),
             copy_symbol_file_targets_len_ge_100k: AtomicU64::new(0),
             copy_symbol_file_targets_len_ge_1m: AtomicU64::new(0),
-            overlay_copy_calls_by_reason: [const { AtomicU64::new(0) };
-                CHECKER_CREATION_REASON_COUNT],
-            overlay_copy_entries_by_reason: [const { AtomicU64::new(0) };
-                CHECKER_CREATION_REASON_COUNT],
-            overlay_copy_max_entries_by_reason: [const { AtomicU64::new(0) };
-                CHECKER_CREATION_REASON_COUNT],
             relation_limit_cache_hits: AtomicU64::new(0),
             relation_maybe_promotions: AtomicU64::new(0),
             interner_intern_calls: AtomicU64::new(0),
@@ -288,27 +184,6 @@ impl PerfCounters {
             compute_type_of_symbol_calls: AtomicU64::new(0),
             compute_type_of_symbol_cache_hits: AtomicU64::new(0),
             compute_type_of_symbol_interface_simple_object_fastpath_hits: AtomicU64::new(0),
-            compute_type_of_symbol_source_outcome: [const { AtomicU64::new(0) };
-                COMPUTE_TYPE_OF_SYMBOL_SOURCE_OUTCOME_COUNT],
-            compute_type_of_symbol_kind_outcome: [const { AtomicU64::new(0) };
-                COMPUTE_TYPE_OF_SYMBOL_KIND_OUTCOME_COUNT],
-            compute_type_of_symbol_interface_fastpath_outcome: [const { AtomicU64::new(0) };
-                COMPUTE_TYPE_OF_SYMBOL_INTERFACE_FASTPATH_OUTCOME_COUNT],
-            compute_type_of_symbol_interface_callsite_outcome: [const { AtomicU64::new(0) };
-                COMPUTE_TYPE_OF_SYMBOL_INTERFACE_CALLSITE_OUTCOME_COUNT],
-            compute_type_of_symbol_interface_simple_object_outcome: [const { AtomicU64::new(0) };
-                COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_OUTCOME_COUNT],
-            compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kind: [const {
-                AtomicU64::new(0)
-            };
-                COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_NON_PRIMITIVE_ANNOTATION_KIND_COUNT],
-            compute_type_of_symbol_interface_simple_object_type_reference_reject_outcome: [const {
-                AtomicU64::new(0)
-            };
-                COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_TYPE_REFERENCE_REJECT_OUTCOME_COUNT],
-            compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcome:
-                [const { AtomicU64::new(0) };
-                    COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_ACTUAL_LIB_TYPE_REFERENCE_OUTCOME_COUNT],
             property_classification_calls: AtomicU64::new(0),
             property_classification_string_fallback_source_lookups: AtomicU64::new(0),
             property_classification_string_fallback_target_names: AtomicU64::new(0),

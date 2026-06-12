@@ -62,50 +62,139 @@ pub fn force_enable_perf_counters_for_tests() {
 }
 
 // Declarative manifest for enum-backed counter families. Each entry owns the
-// Rust variant, stable numeric index, and dump/JSON display name together so
-// adding a bucket does not require editing parallel count/name tables by hand.
-macro_rules! perf_counter_enum {
+// Rust variant, stable numeric index, atomic-storage bucket, and dump/JSON
+// display metadata together so adding a bucket family does not require editing
+// parallel count/name/storage/formatter tables by hand.
+macro_rules! define_counters {
     (
-        $(#[$enum_meta:meta])*
-        pub enum $enum_name:ident {
-            $(
-                $(#[$variant_meta:meta])*
-                $variant:ident = $index:expr => $name:literal,
-            )+
-        }
+        $(
+            counter $counter_family:ident {
+                $(#[$enum_meta:meta])*
+                pub enum $enum_name:ident {
+                    $(
+                        $(#[$variant_meta:meta])*
+                        $variant:ident = $index:expr => $name:literal,
+                    )+
+                }
 
-        pub const $count_name:ident;
-        pub const $names_name:ident;
+                pub const $count_name:ident;
+                pub const $names_name:ident;
+
+                storage {
+                    $(
+                        $(#[$storage_meta:meta])*
+                        $storage_field:ident => $storage_kind:ident
+                        $({
+                            snapshot: $snapshot_field:ident,
+                            title: $dump_title:literal,
+                            width: $dump_width:expr,
+                        })?,
+                    )+
+                }
+            }
+        )+
     ) => {
-        $(#[$enum_meta])*
-        #[repr(usize)]
-        pub enum $enum_name {
+        $(
+            $(#[$enum_meta])*
+            #[repr(usize)]
+            pub enum $enum_name {
+                $(
+                    $(#[$variant_meta])*
+                    $variant = $index,
+                )+
+            }
+
+            pub const $count_name: usize = [$($name),+].len();
+
+            pub const $names_name: [&str; $count_name] = [
+                $($name,)+
+            ];
+
+            impl $enum_name {
+                #[inline(always)]
+                pub const fn as_index(self) -> usize {
+                    self as usize
+                }
+
+                pub const fn name(self) -> &'static str {
+                    $names_name[self as usize]
+                }
+            }
+        )+
+
+        pub struct PerfCounterBucketStorage {
             $(
-                $(#[$variant_meta])*
-                $variant = $index,
+                $(
+                    $(#[$storage_meta])*
+                    pub $storage_field: [AtomicU64; $count_name],
+                )+
             )+
         }
 
-        pub const $count_name: usize = [$($name),+].len();
-
-        pub const $names_name: [&str; $count_name] = [
-            $($name,)+
-        ];
-
-        impl $enum_name {
-            #[inline(always)]
-            pub const fn as_index(self) -> usize {
-                self as usize
+        impl PerfCounterBucketStorage {
+            pub const fn new_zero() -> Self {
+                Self {
+                    $(
+                        $(
+                            $storage_field: [const { AtomicU64::new(0) }; $count_name],
+                        )+
+                    )+
+                }
             }
+        }
 
-            pub const fn name(self) -> &'static str {
-                $names_name[self as usize]
-            }
+        macro_rules! for_each_perf_counter_display_family {
+            ($callback:ident) => {
+                $(
+                    $(
+                        define_counters!(
+                            @maybe_display
+                            $callback,
+                            $storage_kind,
+                            $storage_field,
+                            $count_name,
+                            $names_name,
+                            $($snapshot_field, $dump_title, $dump_width)?
+                        );
+                    )+
+                )+
+            };
         }
     };
+
+    (
+        @maybe_display
+        $callback:ident,
+        display,
+        $storage_field:ident,
+        $count_name:ident,
+        $names_name:ident,
+        $snapshot_field:ident,
+        $dump_title:literal,
+        $dump_width:expr
+    ) => {
+        $callback! {
+            storage: $storage_field,
+            count: $count_name,
+            names: $names_name,
+            snapshot: $snapshot_field,
+            title: $dump_title,
+            width: $dump_width,
+        }
+    };
+
+    (
+        @maybe_display
+        $callback:ident,
+        special,
+        $storage_field:ident,
+        $count_name:ident,
+        $names_name:ident,
+    ) => {};
 }
 
-perf_counter_enum! {
+define_counters! {
+    counter checker_creation_reason {
     /// Why a `CheckerState::with_parent_cache` (and the matching
     /// `copy_symbol_file_targets_to`) call fired. Each variant pins one specific
     /// call site so the counter dump shows attribution: "X of the 17,329
@@ -155,32 +244,20 @@ perf_counter_enum! {
 
     pub const CHECKER_CREATION_REASON_COUNT;
     pub const REASON_NAMES;
-}
 
-/// Number of log-spaced buckets in the interner lock-wait histogram.
-/// See `LOCK_WAIT_BUCKET_UPPER_BOUNDS_NS` for the bucket boundaries.
-pub const LOCK_WAIT_BUCKET_COUNT: usize = 8;
+    storage {
+        /// Per-`CheckerCreationReason` breakdown of `with_parent_cache` calls.
+        with_parent_cache_by_reason => special,
+        /// Per-`CheckerCreationReason` breakdown of overlay-copy calls.
+        overlay_copy_calls_by_reason => special,
+        /// Per-`CheckerCreationReason` breakdown of overlay entries copied.
+        overlay_copy_entries_by_reason => special,
+        /// Per-`CheckerCreationReason` max overlay size observed at call time.
+        overlay_copy_max_entries_by_reason => special,
+    }
+    }
 
-/// Upper bounds of the lock-wait histogram buckets, in nanoseconds. An
-/// observation `ns` lands in the lowest-index bucket where
-/// `ns < bucket_upper_bound`. The boundaries are log-spaced over the
-/// 100ns…100ms range, with a final overflow bucket (`u64::MAX`) for
-/// outliers. Plan §4.T0.3 notes that interner contention at the cliff
-/// is the signal we need; a coarse log-bucketed histogram is enough
-/// to distinguish "tail-bound" from "broadly slow" without paying for
-/// per-shard or fine-grained quantile machinery.
-pub const LOCK_WAIT_BUCKET_UPPER_BOUNDS_NS: [u64; LOCK_WAIT_BUCKET_COUNT] = [
-    100,         // < 100 ns
-    1_000,       // < 1 µs
-    10_000,      // < 10 µs
-    100_000,     // < 100 µs
-    1_000_000,   // < 1 ms
-    10_000_000,  // < 10 ms
-    100_000_000, // < 100 ms
-    u64::MAX,    // overflow
-];
-
-perf_counter_enum! {
+    counter cross_arena_symbol_miss_source {
     /// How `delegate_cross_arena_symbol_resolution` found the target arena for
     /// a cache miss that must construct a child checker.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -197,9 +274,15 @@ perf_counter_enum! {
 
     pub const CROSS_ARENA_SYMBOL_MISS_SOURCE_COUNT;
     pub const CROSS_ARENA_SYMBOL_MISS_SOURCE_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// `DelegateCrossArenaSymbol` misses classified by how the target arena
+        /// was found. This is a subset of `delegate_cross_arena_misses`.
+        delegate_cross_arena_symbol_miss_by_source => special,
+    }
+    }
+
+    counter cross_arena_symbol_miss_kind {
     /// Coarse symbol-kind bucket for `DelegateCrossArenaSymbol` misses.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum CrossArenaSymbolMissKind {
@@ -225,9 +308,14 @@ perf_counter_enum! {
 
     pub const CROSS_ARENA_SYMBOL_MISS_KIND_COUNT;
     pub const CROSS_ARENA_SYMBOL_MISS_KIND_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// `DelegateCrossArenaSymbol` misses classified by target symbol kind.
+        delegate_cross_arena_symbol_miss_by_kind => special,
+    }
+    }
+
+    counter cross_arena_alias_shortcut_outcome {
     /// Outcome of the no-child named-alias shortcut attempted before
     /// constructing a `DelegateCrossArenaSymbol` child checker.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -252,9 +340,19 @@ perf_counter_enum! {
 
     pub const CROSS_ARENA_ALIAS_SHORTCUT_OUTCOME_COUNT;
     pub const CROSS_ARENA_ALIAS_SHORTCUT_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// Outcome buckets for the no-child alias shortcut attempted before a
+        /// `DelegateCrossArenaSymbol` miss constructs a child checker.
+        delegate_cross_arena_alias_shortcut_outcome => display {
+            snapshot: alias_shortcut_outcomes,
+            title: "\nDelegateCrossArenaSymbol alias shortcut outcomes:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter direct_cross_file_interface_lowering_outcome {
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum DirectCrossFileInterfaceLoweringOutcome {
         Success = 0 => "success",
@@ -269,9 +367,18 @@ perf_counter_enum! {
 
     pub const DIRECT_CROSS_FILE_INTERFACE_LOWERING_OUTCOME_COUNT;
     pub const DIRECT_CROSS_FILE_INTERFACE_LOWERING_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// Outcome buckets for direct cross-file interface lowering attempts.
+        direct_cross_file_interface_lowering_outcome => display {
+            snapshot: direct_interface_lowering_outcomes,
+            title: "\nDirect cross-file interface lowering outcomes:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter direct_cross_file_interface_complex_reason {
     /// Structural reason recorded alongside
     /// `DirectCrossFileInterfaceLoweringOutcome::ComplexDeclaration`.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -284,9 +391,18 @@ perf_counter_enum! {
 
     pub const DIRECT_CROSS_FILE_INTERFACE_COMPLEX_REASON_COUNT;
     pub const DIRECT_CROSS_FILE_INTERFACE_COMPLEX_REASON_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// Reason buckets for complex direct cross-file interface declarations.
+        direct_cross_file_interface_complex_reason => display {
+            snapshot: direct_interface_complex_reasons,
+            title: "\nDirect cross-file interface complex reasons:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter compute_type_of_symbol_source_outcome {
     /// How `compute_type_of_symbol` found the symbol payload for a call.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum ComputeTypeOfSymbolSourceOutcome {
@@ -297,9 +413,17 @@ perf_counter_enum! {
 
     pub const COMPUTE_TYPE_OF_SYMBOL_SOURCE_OUTCOME_COUNT;
     pub const COMPUTE_TYPE_OF_SYMBOL_SOURCE_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        compute_type_of_symbol_source_outcome => display {
+            snapshot: compute_type_of_symbol_source_outcomes,
+            title: "\ncompute_type_of_symbol source outcomes:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter compute_type_of_symbol_kind_outcome {
     /// Coarse symbol-kind bucket for `compute_type_of_symbol` calls.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum ComputeTypeOfSymbolKindOutcome {
@@ -323,16 +447,19 @@ perf_counter_enum! {
 
     pub const COMPUTE_TYPE_OF_SYMBOL_KIND_OUTCOME_COUNT;
     pub const COMPUTE_TYPE_OF_SYMBOL_KIND_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        compute_type_of_symbol_kind_outcome => display {
+            snapshot: compute_type_of_symbol_kind_outcomes,
+            title: "\ncompute_type_of_symbol kind outcomes:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter compute_type_of_symbol_interface_fastpath_outcome {
     /// Fast-path combination used for an interface symbol in
     /// `compute_type_of_symbol`.
-    ///
-    /// The three skip gates are:
-    /// - computed-name precompute map
-    /// - member type-param prewarm scan
-    /// - local heritage merge
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum ComputeTypeOfSymbolInterfaceFastPathOutcome {
         FullPath = 0 => "full_path",
@@ -347,39 +474,19 @@ perf_counter_enum! {
 
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_FASTPATH_OUTCOME_COUNT;
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_FASTPATH_OUTCOME_NAMES;
-}
 
-impl ComputeTypeOfSymbolInterfaceFastPathOutcome {
-    #[inline(always)]
-    pub const fn from_skips(
-        skip_computed_name_map: bool,
-        skip_prewarm: bool,
-        skip_local_heritage_merge: bool,
-    ) -> Self {
-        match (
-            skip_computed_name_map,
-            skip_prewarm,
-            skip_local_heritage_merge,
-        ) {
-            (false, false, false) => Self::FullPath,
-            (true, false, false) => Self::SkipComputedNameMap,
-            (false, true, false) => Self::SkipPrewarm,
-            (false, false, true) => Self::SkipLocalHeritageMerge,
-            (true, true, false) => Self::SkipComputedNameMapAndPrewarm,
-            (true, false, true) => Self::SkipComputedNameMapAndLocalHeritageMerge,
-            (false, true, true) => Self::SkipPrewarmAndLocalHeritageMerge,
-            (true, true, true) => Self::SkipAllThree,
-        }
+    storage {
+        compute_type_of_symbol_interface_fastpath_outcome => display {
+            snapshot: compute_type_of_symbol_interface_fastpath_outcomes,
+            title: "\ncompute_type_of_symbol interface fastpath outcomes:\n",
+            width: 28,
+        },
     }
-}
+    }
 
-perf_counter_enum! {
+    counter compute_type_of_symbol_interface_callsite_outcome {
     /// Call-site parent classification for interface-symbol calls in
     /// `compute_type_of_symbol`.
-    ///
-    /// Uses the caller frame from `symbol_resolution_stack`:
-    /// - `root`: no parent symbol in the current resolution chain
-    /// - `parent_*`: parent symbol kind bucket
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum ComputeTypeOfSymbolInterfaceCallsiteOutcome {
         Root = 0 => "root",
@@ -392,13 +499,19 @@ perf_counter_enum! {
 
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_CALLSITE_OUTCOME_COUNT;
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_CALLSITE_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        compute_type_of_symbol_interface_callsite_outcome => display {
+            snapshot: compute_type_of_symbol_interface_callsite_outcomes,
+            title: "\ncompute_type_of_symbol interface callsite outcomes:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter direct_actual_lib_alias_body_outcome {
     /// Outcome of the actual-lib alias-body helper inside the direct
-    /// `DelegateCrossArenaSymbol` path. This is intentionally separate from
-    /// the older source-file alias shortcut counters: it classifies bundled-lib
-    /// aliases by why the typed alias-body proof did or did not admit them.
+    /// `DelegateCrossArenaSymbol` path.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum DirectActualLibAliasBodyOutcome {
         Success = 0 => "success",
@@ -416,17 +529,20 @@ perf_counter_enum! {
 
     pub const DIRECT_ACTUAL_LIB_ALIAS_BODY_OUTCOME_COUNT;
     pub const DIRECT_ACTUAL_LIB_ALIAS_BODY_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// Outcome buckets for direct actual-lib alias-body attempts.
+        direct_actual_lib_alias_body_outcome => display {
+            snapshot: direct_actual_lib_alias_body_outcomes,
+            title: "\nDirect actual-lib alias body outcomes:\n",
+            width: 36,
+        },
+    }
+    }
+
+    counter direct_source_file_type_alias_lowering_outcome {
     /// Outcome of the direct source-file type-alias lowering shortcut attempted
     /// before a `DelegateCrossArenaSymbol` miss constructs a child checker.
-    ///
-    /// This classifies the regular source-file alias lane separately from
-    /// declaration-file and actual-lib shortcuts. The buckets identify which
-    /// structural proof failed, so performance work can decide whether to widen
-    /// a guard, cache a result, or leave the alias on the exact child-checker
-    /// path.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum DirectSourceFileTypeAliasLoweringOutcome {
         Success = 0 => "success",
@@ -446,15 +562,20 @@ perf_counter_enum! {
 
     pub const DIRECT_SOURCE_FILE_TYPE_ALIAS_LOWERING_OUTCOME_COUNT;
     pub const DIRECT_SOURCE_FILE_TYPE_ALIAS_LOWERING_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// Outcome buckets for direct source-file type-alias lowering attempts.
+        direct_source_file_type_alias_lowering_outcome => display {
+            snapshot: direct_source_file_type_alias_lowering_outcomes,
+            title: "\nDirect source-file type-alias lowering outcomes:\n",
+            width: 36,
+        },
+    }
+    }
+
+    counter direct_source_file_type_alias_body_rejection_kind {
     /// Root syntax family for source-file type-alias bodies rejected by the
     /// direct lowering shortcut.
-    ///
-    /// These buckets are intentionally coarse. They classify the structural
-    /// operation that needs a proof before the `body_not_direct_lowerable` gate
-    /// can be safely widened, without naming user aliases or benchmark files.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum DirectSourceFileTypeAliasBodyRejectionKind {
         TypeReference = 0 => "type_reference",
@@ -473,16 +594,21 @@ perf_counter_enum! {
 
     pub const DIRECT_SOURCE_FILE_TYPE_ALIAS_BODY_REJECTION_KIND_COUNT;
     pub const DIRECT_SOURCE_FILE_TYPE_ALIAS_BODY_REJECTION_KIND_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// Root syntax family for source-file alias bodies rejected by the
+        /// direct lowering proof.
+        direct_source_file_type_alias_body_rejection_kind => display {
+            snapshot: direct_source_file_type_alias_body_rejection_kinds,
+            title: "\nDirect source-file type-alias body rejection kinds:\n",
+            width: 36,
+        },
+    }
+    }
+
+    counter direct_source_file_type_alias_type_reference_rejection_kind {
     /// Structural bucket for root `TypeReference` alias bodies rejected by the
     /// source-file direct-lowering proof.
-    ///
-    /// This intentionally records symbol shape and type-argument shape, not the
-    /// user-written type name. The goal is to decide whether the next safe
-    /// widening target is alias applications, interface refs, unresolved names,
-    /// or a parser shape such as qualified names.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum DirectSourceFileTypeAliasTypeReferenceRejectionKind {
         OwnTypeParamWithTypeArguments = 0 => "own_type_param_with_type_arguments",
@@ -506,9 +632,26 @@ perf_counter_enum! {
 
     pub const DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_COUNT;
     pub const DIRECT_SOURCE_FILE_TYPE_ALIAS_TYPE_REFERENCE_REJECTION_KIND_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// Structural subtype for root `TypeReference` alias bodies rejected by
+        /// the direct-lowering proof.
+        direct_source_file_type_alias_type_reference_rejection_kind => display {
+            snapshot: direct_source_file_type_alias_type_reference_rejection_kinds,
+            title: "\nDirect source-file type-alias type-reference rejection kinds:\n",
+            width: 44,
+        },
+        /// First nested `TypeReference` rejection seen per rejected source-file
+        /// alias body.
+        direct_source_file_type_alias_first_type_reference_rejection_kind => display {
+            snapshot: direct_source_file_type_alias_first_type_reference_rejection_kinds,
+            title: "\nDirect source-file type-alias first type-reference rejection kinds:\n",
+            width: 44,
+        },
+    }
+    }
+
+    counter direct_actual_lib_intl_interface_outcome {
     /// Outcome buckets for direct actual-lib Intl interface attempts in
     /// `direct_actual_lib_symbol_type`.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -526,9 +669,18 @@ perf_counter_enum! {
 
     pub const DIRECT_ACTUAL_LIB_INTL_INTERFACE_OUTCOME_COUNT;
     pub const DIRECT_ACTUAL_LIB_INTL_INTERFACE_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// Outcome buckets for direct actual-lib Intl interface attempts.
+        direct_actual_lib_intl_interface_outcome => display {
+            snapshot: direct_actual_lib_intl_interface_outcomes,
+            title: "\nDirect actual-lib Intl interface outcomes:\n",
+            width: 36,
+        },
+    }
+    }
+
+    counter compute_type_of_symbol_interface_simple_object_outcome {
     /// Outcome buckets for the simple local-interface object shortcut in
     /// `compute_type_of_symbol`.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -548,15 +700,19 @@ perf_counter_enum! {
 
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_OUTCOME_COUNT;
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        compute_type_of_symbol_interface_simple_object_outcome => display {
+            snapshot: compute_type_of_symbol_interface_simple_object_outcomes,
+            title: "\ncompute_type_of_symbol interface simple-object outcomes:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kind {
     /// Annotation-kind buckets for `RejectNonPrimitiveAnnotation` outcomes in
     /// the simple local-interface object shortcut.
-    ///
-    /// These buckets preserve behavioral parity (the shortcut still rejects all
-    /// non-primitive annotation nodes) while making the reject residue
-    /// actionable for conformance-proven guard relaxation.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum ComputeTypeOfSymbolInterfaceSimpleObjectNonPrimitiveAnnotationKind {
         TypeReference = 0 => "type_reference",
@@ -575,16 +731,20 @@ perf_counter_enum! {
 
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_NON_PRIMITIVE_ANNOTATION_KIND_COUNT;
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_NON_PRIMITIVE_ANNOTATION_KIND_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kind => display {
+            snapshot: compute_type_of_symbol_interface_simple_object_non_primitive_annotation_kinds,
+            title: "\ncompute_type_of_symbol interface simple-object non-primitive annotation kinds:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter compute_type_of_symbol_interface_simple_object_type_reference_reject_outcome {
     /// Attribution split for `type_reference` rows inside
     /// `RejectNonPrimitiveAnnotation` of the simple local-interface object
     /// shortcut.
-    ///
-    /// This keeps runtime behavior unchanged (the shortcut still rejects all
-    /// non-primitive annotations) while exposing why `type_reference` rows are
-    /// rejected.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum ComputeTypeOfSymbolInterfaceSimpleObjectTypeReferenceRejectOutcome {
         IdentifierResolvableSymbol = 0 => "identifier_resolvable_symbol",
@@ -600,15 +760,19 @@ perf_counter_enum! {
 
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_TYPE_REFERENCE_REJECT_OUTCOME_COUNT;
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_TYPE_REFERENCE_REJECT_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        compute_type_of_symbol_interface_simple_object_type_reference_reject_outcome => display {
+            snapshot: compute_type_of_symbol_interface_simple_object_type_reference_reject_outcomes,
+            title: "\ncompute_type_of_symbol interface simple-object type-reference reject outcomes:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcome {
     /// Fine-grained outcome buckets for
     /// `try_lower_simple_actual_lib_type_reference`.
-    ///
-    /// The broader `type_reference` reject counters say whether a reference was
-    /// syntactically resolvable. These buckets say why the actual-lib lazy-ref
-    /// lowering helper did or did not accept it.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum ComputeTypeOfSymbolInterfaceSimpleObjectActualLibTypeReferenceOutcome {
         Success = 0 => "success",
@@ -625,40 +789,19 @@ perf_counter_enum! {
 
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_ACTUAL_LIB_TYPE_REFERENCE_OUTCOME_COUNT;
     pub const COMPUTE_TYPE_OF_SYMBOL_INTERFACE_SIMPLE_OBJECT_ACTUAL_LIB_TYPE_REFERENCE_OUTCOME_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcome => display {
+            snapshot: compute_type_of_symbol_interface_simple_object_actual_lib_type_reference_outcomes,
+            title: "\ncompute_type_of_symbol interface simple-object actual-lib type-reference outcomes:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter cross_file_cache_miss_cause {
     /// Why a cross-file cache reader (`cached_cross_file_*` in
     /// `crates/tsz-checker/src/context/cross_file_query.rs`) returned `None`.
-    ///
-    /// The 2026-05-11 attribution decision record locked in
-    /// `delegate.cache_hits_cross_file = 0` on the cliff (1107 calls,
-    /// 0 hits on `monorepo-006`). The flat miss counter does not say
-    /// **why** each miss happens. Splitting the cause buckets lets the
-    /// next T2.2 architecture PR target the dominant root cause directly
-    /// instead of guessing between the gate state, the cache-key
-    /// collision, and `TypeId` namespacing.
-    ///
-    /// The four root causes the buckets distinguish:
-    ///
-    /// - **`GateOff`** — `CheckerContext::share_owner_symbol_type_results`
-    ///   is `false`. The reader short-circuits before touching the
-    ///   `DefinitionStore`. A high count here means the gate is wrong
-    ///   for the workload, not that the cache is empty.
-    /// - **`BucketEmpty`** — the `DefinitionStore` lookup returned `None`
-    ///   for the composite key. Either no writer has run yet, or the
-    ///   writer and reader disagree on the key shape (e.g. caller's
-    ///   `SymbolId` vs. owner's `SymbolId`).
-    /// - **`SentinelErrorUnknown`** — the bucket has an entry but the
-    ///   cached `TypeId` is `TypeId::ERROR` or `TypeId::UNKNOWN`. The
-    ///   reader treats those as "not a real answer" so the call re-runs
-    ///   the slow path.
-    /// - **`TypeIdNotInterned`** — the cached non-intrinsic `TypeId` is
-    ///   not interned in the reader's `TypeInterner`. This happens when
-    ///   a child checker allocated the `TypeId` and the parent's
-    ///   interner doesn't share it. The cache entry is stale.
-    ///
-    /// New variants must append, never re-order.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum CrossFileCacheMissCause {
         GateOff = 0 => "gate_off",
@@ -669,18 +812,20 @@ perf_counter_enum! {
 
     pub const CROSS_FILE_CACHE_MISS_CAUSE_COUNT;
     pub const CROSS_FILE_CACHE_MISS_CAUSE_NAMES;
-}
 
-perf_counter_enum! {
+    storage {
+        /// Why each `cached_cross_file_*` reader returned `None`.
+        cross_file_cache_miss_cause => display {
+            snapshot: cross_file_cache_miss_causes,
+            title: "\nCross-file query bucket miss causes:\n",
+            width: 28,
+        },
+    }
+    }
+
+    counter source_file_symbol_arena_cache_eligibility_outcome {
     /// Why a `DelegateCrossArenaSymbol` symbol-arena delegation did or did not
     /// become eligible for the source-file symbol-arena cache.
-    ///
-    /// This is the next-level split after
-    /// `delegate_miss_classification.by_source` says `symbol_arenas`
-    /// dominates. It distinguishes cacheable first misses (`cacheable`, which
-    /// may still appear as `cross_file_cache_miss_causes.bucket_empty`) from
-    /// the structural reasons a symbol-arena delegation never reaches that
-    /// cache at all.
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum SourceFileSymbolArenaCacheEligibilityOutcome {
         Cacheable = 0 => "cacheable",
@@ -701,6 +846,64 @@ perf_counter_enum! {
 
     pub const SOURCE_FILE_SYMBOL_ARENA_CACHE_ELIGIBILITY_OUTCOME_COUNT;
     pub const SOURCE_FILE_SYMBOL_ARENA_CACHE_ELIGIBILITY_OUTCOME_NAMES;
+
+    storage {
+        /// Source-file symbol-arena cache eligibility/rejection buckets for
+        /// `DelegateCrossArenaSymbol` delegations.
+        source_file_symbol_arena_cache_eligibility_outcome => display {
+            snapshot: source_file_symbol_arena_cache_eligibility_outcomes,
+            title: "\nSource-file symbol-arena cache eligibility outcomes:\n",
+            width: 32,
+        },
+    }
+    }
+}
+
+/// Number of log-spaced buckets in the interner lock-wait histogram.
+/// See `LOCK_WAIT_BUCKET_UPPER_BOUNDS_NS` for the bucket boundaries.
+pub const LOCK_WAIT_BUCKET_COUNT: usize = 8;
+
+/// Upper bounds of the lock-wait histogram buckets, in nanoseconds. An
+/// observation `ns` lands in the lowest-index bucket where
+/// `ns < bucket_upper_bound`. The boundaries are log-spaced over the
+/// 100ns…100ms range, with a final overflow bucket (`u64::MAX`) for
+/// outliers. Plan §4.T0.3 notes that interner contention at the cliff
+/// is the signal we need; a coarse log-bucketed histogram is enough
+/// to distinguish "tail-bound" from "broadly slow" without paying for
+/// per-shard or fine-grained quantile machinery.
+pub const LOCK_WAIT_BUCKET_UPPER_BOUNDS_NS: [u64; LOCK_WAIT_BUCKET_COUNT] = [
+    100,         // < 100 ns
+    1_000,       // < 1 µs
+    10_000,      // < 10 µs
+    100_000,     // < 100 µs
+    1_000_000,   // < 1 ms
+    10_000_000,  // < 10 ms
+    100_000_000, // < 100 ms
+    u64::MAX,    // overflow
+];
+
+impl ComputeTypeOfSymbolInterfaceFastPathOutcome {
+    #[inline(always)]
+    pub const fn from_skips(
+        skip_computed_name_map: bool,
+        skip_prewarm: bool,
+        skip_local_heritage_merge: bool,
+    ) -> Self {
+        match (
+            skip_computed_name_map,
+            skip_prewarm,
+            skip_local_heritage_merge,
+        ) {
+            (false, false, false) => Self::FullPath,
+            (true, false, false) => Self::SkipComputedNameMap,
+            (false, true, false) => Self::SkipPrewarm,
+            (false, false, true) => Self::SkipLocalHeritageMerge,
+            (true, true, false) => Self::SkipComputedNameMapAndPrewarm,
+            (true, false, true) => Self::SkipComputedNameMapAndLocalHeritageMerge,
+            (false, true, true) => Self::SkipPrewarmAndLocalHeritageMerge,
+            (true, true, true) => Self::SkipAllThree,
+        }
+    }
 }
 
 pub const DELEGATE_DECLARATION_FILE_MISS_RESIDUE_LIMIT: usize = 128;
