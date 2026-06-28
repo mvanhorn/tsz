@@ -83,6 +83,18 @@ fn test_computed_binary_expression() {
 }
 
 #[test]
+fn test_const_enum_integer_division_uses_float_arithmetic() {
+    let values =
+        evaluate_enum("const enum E { A = 10/4, B = 7/2, C = 1/3, D = 100/8, F = 8/4, G = -7/2 }");
+    assert_eq!(values.get("A"), Some(&EnumValue::Float(2.5)));
+    assert_eq!(values.get("B"), Some(&EnumValue::Float(3.5)));
+    assert_eq!(values.get("C"), Some(&EnumValue::Float(0.3333333333333333)));
+    assert_eq!(values.get("D"), Some(&EnumValue::Float(12.5)));
+    assert_eq!(values.get("F"), Some(&EnumValue::Number(2)));
+    assert_eq!(values.get("G"), Some(&EnumValue::Float(-3.5)));
+}
+
+#[test]
 fn test_bitwise_operations() {
     let values = evaluate_enum("enum E { A = 1, B = 2, C = A | B, D = A & B, E = A ^ B }");
     assert_eq!(values.get("A"), Some(&EnumValue::Number(1)));

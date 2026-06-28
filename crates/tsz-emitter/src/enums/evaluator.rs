@@ -558,6 +558,33 @@ impl<'a> EnumEvaluator<'a> {
         EnumValue::Computed
     }
 
+    fn evaluate_float_binary_op(op: u16, l: f64, r: f64) -> EnumValue {
+        let result = match op {
+            k if k == SyntaxKind::PlusToken as u16 => l + r,
+            k if k == SyntaxKind::MinusToken as u16 => l - r,
+            k if k == SyntaxKind::AsteriskToken as u16 => l * r,
+            k if k == SyntaxKind::SlashToken as u16 => {
+                if r == 0.0 {
+                    return EnumValue::Computed;
+                }
+                l / r
+            }
+            k if k == SyntaxKind::PercentToken as u16 => {
+                if r == 0.0 {
+                    return EnumValue::Computed;
+                }
+                l % r
+            }
+            k if k == SyntaxKind::AsteriskAsteriskToken as u16 => l.powf(r),
+            _ => return EnumValue::Computed,
+        };
+        if result.fract() == 0.0 && result >= i64::MIN as f64 && result <= i64::MAX as f64 {
+            EnumValue::Number(result as i64)
+        } else {
+            EnumValue::Float(result)
+        }
+    }
+
     /// Evaluate a binary expression
     fn evaluate_binary(&self, left: NodeIndex, op: u16, right: NodeIndex) -> EnumValue {
         let left_val = self.evaluate_expression(left);
@@ -566,17 +593,24 @@ impl<'a> EnumEvaluator<'a> {
         // Both must be numbers for binary operations (except + for strings)
         // If either operand is a float, promote to float arithmetic
         match (&left_val, &right_val) {
+            (l_val, r_val)
+                if op == SyntaxKind::SlashToken as u16
+                    && matches!(l_val, EnumValue::Number(_) | EnumValue::Float(_))
+                    && matches!(r_val, EnumValue::Number(_) | EnumValue::Float(_)) =>
+            {
+                let l = l_val
+                    .as_f64()
+                    .expect("pattern guard ensures Number or Float variant");
+                let r = r_val
+                    .as_f64()
+                    .expect("pattern guard ensures Number or Float variant");
+                Self::evaluate_float_binary_op(op, l, r)
+            }
             (EnumValue::Number(l), EnumValue::Number(r)) => {
                 let result = match op {
                     k if k == SyntaxKind::PlusToken as u16 => l.wrapping_add(*r),
                     k if k == SyntaxKind::MinusToken as u16 => l.wrapping_sub(*r),
                     k if k == SyntaxKind::AsteriskToken as u16 => l.wrapping_mul(*r),
-                    k if k == SyntaxKind::SlashToken as u16 => {
-                        if *r == 0 {
-                            return EnumValue::Computed;
-                        }
-                        l / r
-                    }
                     k if k == SyntaxKind::PercentToken as u16 => {
                         if *r == 0 {
                             return EnumValue::Computed;
@@ -611,30 +645,7 @@ impl<'a> EnumEvaluator<'a> {
                 let r = r_val
                     .as_f64()
                     .expect("pattern guard ensures Number or Float variant");
-                let result = match op {
-                    k if k == SyntaxKind::PlusToken as u16 => l + r,
-                    k if k == SyntaxKind::MinusToken as u16 => l - r,
-                    k if k == SyntaxKind::AsteriskToken as u16 => l * r,
-                    k if k == SyntaxKind::SlashToken as u16 => {
-                        if r == 0.0 {
-                            return EnumValue::Computed;
-                        }
-                        l / r
-                    }
-                    k if k == SyntaxKind::PercentToken as u16 => {
-                        if r == 0.0 {
-                            return EnumValue::Computed;
-                        }
-                        l % r
-                    }
-                    k if k == SyntaxKind::AsteriskAsteriskToken as u16 => l.powf(r),
-                    _ => return EnumValue::Computed,
-                };
-                if result.fract() == 0.0 && result >= i64::MIN as f64 && result <= i64::MAX as f64 {
-                    EnumValue::Number(result as i64)
-                } else {
-                    EnumValue::Float(result)
-                }
+                Self::evaluate_float_binary_op(op, l, r)
             }
             // String concatenation
             (EnumValue::String(l), EnumValue::String(r)) if op == SyntaxKind::PlusToken as u16 => {
